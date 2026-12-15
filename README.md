@@ -4,7 +4,7 @@ Ask your coding agent **"how are we doing on DORA?"** and get your five DORA met
 
 Works with Claude Code and any agent that reads `SKILL.md` skills. The script is plain Node (18+), with zero dependencies, so it also runs on its own.
 
-Real output, run against the deploys of [devopswithai.in](https://devopswithai.in) (AWS Amplify):
+Real output, run against the deploys of [devopswithai.in](https://devopswithai.in) (AWS Amplify). It's a one-person site, so the levels are illustrative; the failure breakdown is the point:
 
 ```
 DORA metrics: last 30 days, source: amplify
@@ -73,6 +73,17 @@ node skills/dora-metrics/scripts/dora.mjs --source github --workflow deploy.yml 
 node skills/dora-metrics/scripts/dora.mjs --source tags --json          # machine-readable
 node skills/dora-metrics/scripts/dora.mjs ... --check                   # exit 1 if below --target (CI)
 ```
+
+## How it works
+
+1. **Load deploys** from the chosen source and keep `success`/`failure` runs inside the window.
+2. **Attribute commits to deploys.** With a SHA on the deploy, `git rev-list prev..sha` gives the exact set. Without one, each commit goes to the first deploy that ended after it (15 min slack for commit-after-deploy habits). The report says which path was used.
+3. **Lead time** = deploy end minus commit author time, per commit; the median is reported (means get wrecked by one stale branch).
+4. **Failures** = failed runs, plus successful deploys followed within `--rework-window` hours by a deploy that ships a `fix`/`hotfix`/`revert` commit. That second rule catches "it deployed fine but broke something", which CI status never shows.
+5. **Recovery** = failed deploy start to the end of the next deploy that isn't itself a failure.
+6. **Rate** each metric against the DORA 2024 levels and compare with `--target`.
+
+The maths lives in one pure function, `compute()`, which is unit-tested with fixed fixtures; the shell-outs (`git`, `gh`, `aws`) stay at the edges.
 
 ## Use it as a CI gate
 
