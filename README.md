@@ -78,9 +78,11 @@ node skills/dora-metrics/scripts/dora.mjs ... --check                   # exit 1
 
 ```yaml
 - uses: actions/checkout@v4
-  with: { fetch-depth: 0 }
+  with:
+    fetch-depth: 0
 - run: node .claude/skills/dora-metrics/scripts/dora.mjs --source github --workflow deploy.yml --target medium --check
-  env: { GH_TOKEN: ${{ github.token }} }
+  env:
+    GH_TOKEN: ${{ github.token }}
 ```
 
 ## Honest limits
