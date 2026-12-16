@@ -23,17 +23,30 @@ const deploys = [
 ];
 const revList = (from, to) => ['a1', 'a2', 'a3'].slice(from ? ['a1', 'a2', 'a3'].indexOf(from) + 1 : 0, ['a1', 'a2', 'a3'].indexOf(to) + 1).reverse();
 
-test('counts deploys, failures, recovery and rework', () => {
+test('a failed run is not a change failure; a live deploy that needed a fix is', () => {
   const r = compute({ deploys: structuredClone(deploys), commits, since, now, revList });
   assert.equal(r.deployments, 5);
   assert.equal(r.successful_deployments, 4);
   assert.equal(r.metrics.deployment_frequency_per_week, 2);
-  // failed job 4 + deploy 2 (fixed by deploy 3 within 24h)
-  assert.equal(r.failures.length, 2);
-  assert.equal(r.metrics.change_failure_rate_pct, 40);
-  assert.equal(r.metrics.deployment_rework_rate_pct, 25);
+  // run 4 failed in the pipeline: reported, not counted
+  assert.deepEqual(r.failed_runs.map((f) => f.id), ['4']);
+  // deploy 2 went live and was fixed by deploy 3 (2.5h after it went live -> recovered when 3 ended)
+  assert.equal(r.failures.length, 1);
   assert.match(r.failures[0].reason, /fixed by deploy 3/);
-  assert.equal(r.failures[1].recovered_in_hours, 3);
+  assert.equal(r.failures[0].recovered_in_hours, 3);
+  assert.equal(r.metrics.change_failure_rate_pct, 25);
+  assert.equal(r.metrics.deployment_rework_rate_pct, 25);
+});
+
+test('records marked rolled back count as change failures', () => {
+  const d = [
+    { id: 'a', status: 'success', start: at(1), end: at(1.5), remediated: true },
+    { id: 'b', status: 'success', start: at(2), end: at(2.5) },
+  ];
+  const r = compute({ deploys: d, commits: [], since, now });
+  assert.equal(r.failures.length, 1);
+  assert.equal(r.failures[0].recovered_in_hours, 1);
+  assert.equal(r.metrics.change_failure_rate_pct, 50);
 });
 
 test('lead time uses the deploy that shipped each commit', () => {

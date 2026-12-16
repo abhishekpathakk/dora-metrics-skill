@@ -97,7 +97,9 @@ function fromFile(o) {
   const raw = JSON.parse(readFileSync(o.file, 'utf8'));
   return raw.map((d, i) => ({
     id: String(d.id ?? i + 1),
-    status: /^(success|succeed|succeeded|ok)$/i.test(d.status) ? 'success' : 'failure',
+    // "rolled_back" / "remediated": it reached production, then needed recovery
+    status: /^(success|succeed|succeeded|ok|rolled_back|remediated)$/i.test(d.status) ? 'success' : 'failure',
+    remediated: /^(rolled_back|remediated)$/i.test(d.status) || d.remediated === true,
     start: Date.parse(d.start), end: Date.parse(d.end ?? d.start), sha: d.sha,
   }));
 }
@@ -161,19 +163,24 @@ export function compute({ deploys, commits, since, now = Date.now(), reworkWindo
   }
   if (usedTime) notes.push('Some deploys have no commit SHA, so their commits were matched by time (first deploy that ended after the commit, 15 min slack).');
 
-  // failures: failed runs, plus good deploys followed by a rework deploy soon after
+  // A failed run (build, test or deploy job) never changed production: it is a pipeline
+  // failure, reported but NOT a change failure. A change failure is a deploy that went
+  // live and then needed recovery: marked remediated in the records, or followed within
+  // the rework window by a deploy that ships a fix/hotfix/revert commit.
+  const failedRuns = all.filter((d) => d.status === 'failure').map((d) => ({ id: d.id, at: new Date(d.start).toISOString() }));
   const failures = new Map();
-  for (const d of all) if (d.status === 'failure') failures.set(d, 'deploy job failed');
   ok.forEach((d, i) => {
     const next = ok[i + 1];
-    if (next && next.rework && next.start - d.end <= reworkWindowHours * HOUR) {
+    if (d.remediated) failures.set(d, 'marked rolled back / remediated in the deploy records');
+    else if (next && next.rework && next.start - d.end <= reworkWindowHours * HOUR) {
       failures.set(d, `fixed by deploy ${next.id} ${((next.start - d.end) / HOUR).toFixed(1)}h later: "${next.commits.find((c) => isRework(c.subject)).subject}"`);
     }
   });
 
+  // recovery: from the moment the bad change went live to the end of the next deploy that is not itself a failure
   const failureList = [...failures].sort((a, b) => a[0].start - b[0].start).map(([d, reason]) => {
     const fix = ok.find((e) => e.start > d.start && !failures.has(e));
-    return { id: d.id, at: new Date(d.start).toISOString(), reason, recovered_in_hours: fix ? round((fix.end - d.start) / HOUR, 2) : null };
+    return { id: d.id, at: new Date(d.end).toISOString(), reason, recovered_in_hours: fix ? round((fix.end - d.end) / HOUR, 2) : null };
   });
 
   const leads = ok.flatMap((d) => d.commits.filter((c) => c.at >= since).map((c) => Math.max(0, d.end - c.at) / HOUR));
@@ -186,7 +193,7 @@ export function compute({ deploys, commits, since, now = Date.now(), reworkWindo
   const metrics = {
     deployment_frequency_per_week: all.length ? round((ok.length / days) * 7, 2) : null,
     change_lead_time_hours: leadMedian === null ? null : round(leadMedian, 2),
-    change_failure_rate_pct: all.length ? round((failures.size / all.length) * 100, 1) : null,
+    change_failure_rate_pct: ok.length ? round((failures.size / ok.length) * 100, 1) : null,
     failed_deployment_recovery_hours: median(failureList.map((f) => f.recovered_in_hours).filter((x) => x !== null)),
     deployment_rework_rate_pct: ok.length ? round((ok.filter((d) => d.rework).length / ok.length) * 100, 1) : null,
   };
@@ -199,6 +206,7 @@ export function compute({ deploys, commits, since, now = Date.now(), reworkWindo
     metrics,
     levels: rate(metrics),
     failures: failureList,
+    failed_runs: failedRuns,
     unshipped_commits: unshipped.map((c) => `${c.sha.slice(0, 7)} ${c.subject}`),
     notes,
   };
@@ -245,9 +253,10 @@ function print(r, o, source) {
   if (!r.deployments) { console.log('\nNo deploys found in this window. Check --source and its options (see --help).\n'); return; }
   console.log(`\nTarget: ${o.target}. ${below.length ? `Below target: ${below.join(', ')}` : 'All rated metrics meet it.'}`);
   if (r.failures.length) {
-    console.log(`\nFailures (${r.failures.length}):`);
+    console.log(`\nChange failures: went live, then needed recovery (${r.failures.length}):`);
     for (const f of r.failures) console.log(`  ${f.at.slice(0, 16).replace('T', ' ')}  deploy ${f.id}: ${f.reason}${f.recovered_in_hours === null ? ' (not yet recovered)' : `, recovered in ${f.recovered_in_hours}h`}`);
   }
+  if (r.failed_runs.length) console.log(`\nFailed runs: never reached production, not counted as change failures (${r.failed_runs.length}):\n  ${r.failed_runs.map((f) => `${f.at.slice(0, 16).replace('T', ' ')}  run ${f.id}`).join('\n  ')}`);
   if (r.unshipped_commits.length) console.log(`\nCommitted but not deployed (${r.unshipped_commits.length}):\n  ${r.unshipped_commits.slice(0, 20).join('\n  ')}`);
   if (r.notes.length) console.log(`\nNotes:\n  - ${r.notes.join('\n  - ')}`);
   console.log('');

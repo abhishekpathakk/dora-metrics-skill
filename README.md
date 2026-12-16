@@ -13,14 +13,14 @@ Deployments: 33 (33 succeeded)
   Deployment frequency         7.7 / week    [elite]
   Change lead time (median)    0 h           [elite]
   Change failure rate          18.2 %        [high]
-  Failed deployment recovery   1.16 h        [high]
+  Failed deployment recovery   1.15 h        [high]
   Deployment rework rate       21.2 %        [not rated]
 
 Target: high. All rated metrics meet it.
 
-Failures (6):
+Change failures: went live, then needed recovery (6):
   2026-12-08 11:51  deploy 6: fixed by deploy 7 1.5h later: "fix(mobile): fix hero grid overflow on mobile and add converged pipeline output block", recovered in 1.63h
-  2026-12-08 13:19  deploy 7: fixed by deploy 8 0.1h later: "fix(mobile): center pipeline stage pills independently of Framer Motion transform", recovered in 0.16h
+  2026-12-08 13:20  deploy 7: fixed by deploy 8 0.1h later: "fix(mobile): center pipeline stage pills independently of Framer Motion transform", recovered in 0.15h
   ...
 
 Notes:
@@ -53,8 +53,8 @@ Then ask your agent: *"dora metrics for the last 30 days"*, *"why did our deploy
 |---|---|---|
 | Deployment frequency | successful deploys per week | on demand, several a day |
 | Change lead time | commit time to the end of the deploy that shipped it (median) | under a day |
-| Change failure rate | failed deploys, plus deploys followed within 24h by a `fix`/`hotfix`/`revert` deploy | about 5% |
-| Failed deployment recovery time | failed deploy to the next good deploy (median) | under an hour |
+| Change failure rate | deploys that went live and then needed recovery (marked rolled back, or followed within 24h by a `fix`/`hotfix`/`revert` deploy), over successful deploys. Failed pipeline runs are listed separately: they never changed production | about 5% |
+| Failed deployment recovery time | bad change going live to the end of the deploy that fixed it (median) | under an hour |
 | Deployment rework rate | deploys that ship a `fix`/`hotfix`/`revert` commit | no published level |
 
 Full benchmark table and rating rules: [`references/benchmarks.md`](skills/dora-metrics/references/benchmarks.md).
@@ -79,8 +79,8 @@ node skills/dora-metrics/scripts/dora.mjs ... --check                   # exit 1
 1. **Load deploys** from the chosen source and keep `success`/`failure` runs inside the window.
 2. **Attribute commits to deploys.** With a SHA on the deploy, `git rev-list prev..sha` gives the exact set. Without one, each commit goes to the first deploy that ended after it (15 min slack for commit-after-deploy habits). The report says which path was used.
 3. **Lead time** = deploy end minus commit author time, per commit; the median is reported (means get wrecked by one stale branch).
-4. **Failures** = failed runs, plus successful deploys followed within `--rework-window` hours by a deploy that ships a `fix`/`hotfix`/`revert` commit. That second rule catches "it deployed fine but broke something", which CI status never shows.
-5. **Recovery** = failed deploy start to the end of the next deploy that isn't itself a failure.
+4. **Failed build vs failed change.** A run whose build, test or deploy job failed never changed production, so it is listed as a *failed run* and kept out of the change failure rate. A *change failure* is a deploy that went live and then needed recovery: marked `rolled_back` / `remediated` in the records, or followed within `--rework-window` hours by a deploy that ships a `fix`/`hotfix`/`revert` commit. That rule catches "it deployed fine but broke something", which CI status never shows.
+5. **Recovery** = when the bad change went live (end of its deploy) to the end of the next deploy that isn't itself a failure.
 6. **Rate** each metric against the DORA 2024 levels and compare with `--target`.
 
 The maths lives in one pure function, `compute()`, which is unit-tested with fixed fixtures; the shell-outs (`git`, `gh`, `aws`) stay at the edges.

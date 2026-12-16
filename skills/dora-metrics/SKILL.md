@@ -18,7 +18,7 @@ The script needs to know what counts as a deploy. Work it out from the repo, ask
 | Release tags like `v1.2.0` | `--source tags --pattern 'v*'` |
 | Anything else (Jenkins, Argo, Vercel, a spreadsheet) | export deploys to JSON and use `--source file --file deploys.json` |
 
-JSON format for `file`: `[{"id": "42", "status": "success" | "failure", "start": "<ISO time>", "end": "<ISO time>", "sha": "<optional commit>"}]`. With `sha` the script maps commits exactly; without it, by time.
+JSON format for `file`: `[{"id": "42", "status": "success" | "failure" | "rolled_back", "start": "<ISO time>", "end": "<ISO time>", "sha": "<optional commit>"}]`. `failure` = the run failed and production did not change; `rolled_back` = it went live and then needed recovery. With `sha` the script maps commits exactly; without it, by time.
 
 ## 2. Run it
 
@@ -34,7 +34,7 @@ Give the user, in this order:
 
 1. **The table** the script prints: value and level for each metric. Quote its numbers; never estimate, round up or fill in an `n/a`.
 2. **Against the benchmark**: which metrics meet `--target` and which fall short, using `references/benchmarks.md`. Say rework rate has no official level.
-3. **The failures**: for each one, what failed (a failed job, or a deploy that needed a fix/revert soon after), the commit that fixed it, and recovery time. Then group them: same area of code, same kind of mistake, deployed in a hurry. The pattern is worth more than the count.
+3. **The failures**, in two groups that must not be mixed. *Change failures* went live and then needed recovery: give the commit that fixed it and the recovery time. *Failed runs* (build, test or deploy job failed) never changed production: list them as pipeline health, not in the change failure rate. Then group them: same area of code, same kind of mistake, deployed in a hurry. The pattern is worth more than the count.
 4. **The caveats the script printed** (time-matched commits, near-zero lead time, commits not deployed yet). Explain each in one line.
 5. **One to three concrete improvements**, each tied to a number above (for example: "4 of 6 failures were mobile layout fixes within 2 hours: add a 375px screenshot check before deploy").
 
