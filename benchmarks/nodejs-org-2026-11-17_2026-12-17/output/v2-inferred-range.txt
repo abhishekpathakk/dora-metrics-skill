@@ -1,0 +1,37 @@
+
+DORA metrics: last 30 days, source: github-deployments
+Deployments: 42 (34 succeeded)
+
+  Deployment frequency         7.93 / week   [elite]
+  Change lead time (median)    0.13 h        [elite]
+  Change failure rate          0–23.5 %      [elite…medium]
+  Failed deployment recovery   n/a           [no confirmed failures]
+  Deployment rework rate       32.4 %        [not rated]
+
+  Change failures from: rollbacks, reverts and fix commits
+
+Target: high. Below target: change_failure_rate_upper
+
+Possible change failures: check each one (8):
+  2026-11-17 08:58  deploy 7848618077: next deploy 7855211936 (4.9h later) ships "fix(downloads): use full version for Docker Alpha images (#9334)"
+  2026-11-17 13:52  deploy 7855211936: next deploy 7855403980 (0.1h later) ships "fix(download): disable Chocolatey installation for alpha releases (#9337)"
+  2026-11-19 16:01  deploy 7918481437: next deploy 7938180791 (17.5h later) ships "fix(blog): remove CVE-2026-123873 from the november security release posts (#9331)"
+  2026-12-09 12:22  deploy 8409153858: next deploy 8409180640 (0.0h later) ships "fix(ui-components): use stable item values and heading text instead of array indexes (#9373)"
+  2026-12-10 00:14  deploy 8426914001: next deploy 8441859942 (13.1h later) ships "fix(release-post): do not include Intel macOS links on 27+ (#9388)"
+  2026-12-13 23:47  deploy 8521587003: next deploy 8523038027 (1.8h later) ships "fix(ui-components): make the NavBar menu toggle keyboard accessible (#9389)"
+  2026-12-16 13:12  deploy 8587333863: next deploy 8600700696 (0.0h later) ships "fix(downloads): exclude macOS x64 binaries from Node.js 27 and later (#9395)"
+  2026-12-16 13:15  deploy 8600700696: next deploy 8600958116 (0.2h later) ships "fix(ui-components): use Dialog.Close for modal close button (#9397)"
+
+Failed runs: never reached production, not counted as change failures (8):
+  2026-12-16 01:59  run 8587091208
+  2026-12-16 02:00  run 8587102636
+  2026-12-16 02:00  run 8587108401
+  2026-12-16 02:01  run 8587132164
+  2026-12-16 02:02  run 8587143177
+  2026-12-16 02:03  run 8587152929
+  2026-12-16 02:10  run 8587279416
+  2026-12-16 02:11  run 8587299959
+
+Notes:
+  - 8 deploys were followed by a fix commit. Each may be a change failure, or a fix for an older defect: check them. The change failure rate is shown as a range; pass --failures with your incident list for an exact number.
+

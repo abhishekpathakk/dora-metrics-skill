@@ -1,0 +1,7 @@
+[
+  {
+    "sha": "6e7b0664",
+    "fixed_by": "f05429d2",
+    "reason": "#9313 (nvm-windows) made switching from macOS/nvm to Windows pick nvm-windows instead of fnm, the first listed method; fixed by #9342"
+  }
+]

@@ -1,0 +1,27 @@
+
+DORA metrics: last 30 days, source: github-deployments
+Deployments: 42 (34 succeeded)
+
+  Deployment frequency         7.93 / week   [elite]
+  Change lead time (median)    0.13 h        [elite]
+  Change failure rate          2.9 %         [elite]
+  Failed deployment recovery   112.05 h      [medium]
+  Deployment rework rate       32.4 %        [not rated]
+
+  Change failures from: known failures list
+
+Target: high. Below target: failed_deployment_recovery
+
+Change failures: went live, then needed recovery (1):
+  2026-11-17 23:12  deploy 7868955326: known failure: #9313 (nvm-windows) made switching from macOS/nvm to Windows pick nvm-windows instead of fnm, the first listed method; fixed by #9342, recovered in 112.05h
+
+Failed runs: never reached production, not counted as change failures (8):
+  2026-12-16 01:59  run 8587091208
+  2026-12-16 02:00  run 8587102636
+  2026-12-16 02:00  run 8587108401
+  2026-12-16 02:01  run 8587132164
+  2026-12-16 02:02  run 8587143177
+  2026-12-16 02:03  run 8587152929
+  2026-12-16 02:10  run 8587279416
+  2026-12-16 02:11  run 8587299959
+

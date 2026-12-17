@@ -17,6 +17,8 @@ const HELP = `
 dora.mjs: DORA metrics from git + your deploy records
 
 Deploy sources (pick one with --source, or let it auto-detect):
+  github-deployments   GitHub Deployments API records, e.g. from Vercel or Netlify (needs gh)
+           --environment Production  [--repo owner/name]   (environment names are case-sensitive)
   github   GitHub Actions runs of your deploy workflow (needs the gh CLI, logged in)
            --workflow deploy.yml  [--repo owner/name]  [--branch main]
   amplify  AWS Amplify jobs (needs the aws CLI)
@@ -27,7 +29,11 @@ Deploy sources (pick one with --source, or let it auto-detect):
 
 Options:
   --days N             window to measure (default 30)
-  --rework-window H    hours after a deploy in which a fix/hotfix/revert deploy marks it failed (default 24)
+  --until ISO          end of the window (default now); fixes the window for reproducible runs
+  --rework-window H    hours after a deploy in which a revert confirms it failed, or a fix flags it for checking (default 24)
+  --failures FILE      your known change failures (exact mode, nothing inferred from commit messages):
+                       [{ "sha": "<commit that broke prod>", "fixed_by": "<fix commit>", "reason": "..." }]
+                       or { "deploy": "<deploy id>" }, or plain ids / SHAs
   --target TIER        elite | high | medium | low: the level you want to meet (default high)
   --check              exit with code 1 if any rated metric is below --target (for CI)
   --json               machine-readable output
@@ -65,6 +71,45 @@ function fromGithub(o, since) {
   return runs
     .filter((r) => r.status === 'completed' && ['success', 'failure'].includes(r.conclusion))
     .map((r) => ({ id: String(r.run_number), status: r.conclusion, start: Date.parse(r.run_started_at || r.created_at), end: Date.parse(r.updated_at), sha: r.head_sha }));
+}
+
+// GitHub Deployments API: real production deploy records (Vercel, Netlify, custom CD).
+// The latest terminal status decides the outcome. "inactive" is NOT a rollback: GitHub sets it
+// automatically when a newer deploy succeeds. A rollback is a deploy of a commit that was
+// already deployed earlier while a different commit is live: the deploy it replaced is marked remediated.
+export function deploymentsToRecords(deployments) {
+  const recs = deployments.map((x) => {
+    const terminal = (x.statuses || []).filter((st) => ['success', 'failure', 'error'].includes(st.state))
+      .sort((a, b) => Date.parse(a.created_at) - Date.parse(b.created_at));
+    const last = terminal[terminal.length - 1];
+    if (!last) return null; // still pending, or no outcome recorded
+    return { id: String(x.id), status: last.state === 'success' ? 'success' : 'failure', start: Date.parse(x.created_at), end: Date.parse(last.created_at), sha: x.sha };
+  }).filter(Boolean).sort((a, b) => a.start - b.start);
+  const seen = new Set();
+  let live = null;
+  for (const r of recs) {
+    if (r.status !== 'success') continue;
+    if (live && r.sha !== live.sha && seen.has(r.sha)) { live.remediated = true; r.rollback = true; }
+    seen.add(r.sha);
+    live = r;
+  }
+  return recs;
+}
+
+function fromGithubDeployments(o, since) {
+  const repo = o.repo || sh('gh', ['repo', 'view', '--json', 'nameWithOwner', '-q', '.nameWithOwner'], o.repoDir).trim();
+  const env = o.environment || 'production';
+  // newest first: stop paging once a page reaches past the window (big repos have thousands of deploys)
+  const deps = [];
+  for (let page = 1; page <= 50; page++) {
+    const batch = JSON.parse(sh('gh', ['api', `repos/${repo}/deployments?environment=${encodeURIComponent(env)}&per_page=100&page=${page}`], o.repoDir));
+    deps.push(...batch.filter((x) => Date.parse(x.created_at) >= since));
+    if (batch.length < 100 || batch.some((x) => Date.parse(x.created_at) < since)) break;
+  }
+  for (const x of deps) {
+    x.statuses = JSON.parse(sh('gh', ['api', '--paginate', '--slurp', `repos/${repo}/deployments/${x.id}/statuses?per_page=100`], o.repoDir)).flat();
+  }
+  return deploymentsToRecords(deps);
 }
 
 function fromAmplify(o, since) {
@@ -107,6 +152,7 @@ function fromFile(o) {
 function detectSource(o) {
   if (o.source) return o.source;
   if (o.file) return 'file';
+  if (o.environment) return 'github-deployments';
   if (o.workflow) return 'github';
   if (o.app) return 'amplify';
   return 'tags';
@@ -114,7 +160,7 @@ function detectSource(o) {
 
 export function loadDeploys(o, since) {
   const src = detectSource(o);
-  const fn = { github: fromGithub, amplify: fromAmplify, tags: fromTags, file: fromFile }[src];
+  const fn = { github: fromGithub, 'github-deployments': fromGithubDeployments, amplify: fromAmplify, tags: fromTags, file: fromFile }[src];
   if (!fn) throw new Error(`unknown --source ${src}`);
   return { source: src, deploys: fn(o, since) };
 }
@@ -130,6 +176,7 @@ export function loadCommits(o, since) {
 
 // ---------- the maths (pure, tested) ----------
 const isRework = (s) => /^(fix|hotfix|revert)\b|^Revert "/i.test(s);
+const isRevert = (s) => /^revert\b|^Revert "/i.test(s);
 const median = (xs) => {
   if (!xs.length) return null;
   const s = [...xs].sort((a, b) => a - b);
@@ -137,7 +184,7 @@ const median = (xs) => {
   return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2;
 };
 
-export function compute({ deploys, commits, since, now = Date.now(), reworkWindowHours = 24, revList }) {
+export function compute({ deploys, commits, since, now = Date.now(), reworkWindowHours = 24, revList, knownFailures }) {
   const days = (now - since) / DAY;
   const all = deploys.filter((d) => d.start >= since && d.start <= now).sort((a, b) => a.start - b.start);
   const ok = all.filter((d) => d.status === 'success');
@@ -159,29 +206,49 @@ export function compute({ deploys, commits, since, now = Date.now(), reworkWindo
       d.commits = commits.filter((c) => !shipped.has(c.sha) && c.at <= d.end + SLACK && ok.find((e) => e.end + SLACK >= c.at) === d);
     }
     d.commits.forEach((c) => shipped.add(c.sha));
-    d.rework = d.commits.some((c) => isRework(c.subject));
+    d.rework = d.rollback || d.commits.some((c) => isRework(c.subject));
   }
   if (usedTime) notes.push('Some deploys have no commit SHA, so their commits were matched by time (first deploy that ended after the commit, 15 min slack).');
 
   // A failed run (build, test or deploy job) never changed production: it is a pipeline
-  // failure, reported but NOT a change failure. A change failure is a deploy that went
-  // live and then needed recovery: marked remediated in the records, or followed within
-  // the rework window by a deploy that ships a fix/hotfix/revert commit.
+  // failure, reported but NOT a change failure.
   const failedRuns = all.filter((d) => d.status === 'failure').map((d) => ({ id: d.id, at: new Date(d.start).toISOString() }));
-  const failures = new Map();
-  ok.forEach((d, i) => {
-    const next = ok[i + 1];
-    if (d.remediated) failures.set(d, 'marked rolled back / remediated in the deploy records');
-    else if (next && next.rework && next.start - d.end <= reworkWindowHours * HOUR) {
-      failures.set(d, `fixed by deploy ${next.id} ${((next.start - d.end) / HOUR).toFixed(1)}h later: "${next.commits.find((c) => isRework(c.subject)).subject}"`);
-    }
-  });
+  const window = reworkWindowHours * HOUR;
+  const confirmed = new Map(); // deploy -> { reason, fixedBy? }
+  const candidates = new Map();
+  const shippedBy = (sha) => ok.find((d) => d.sha === sha || (d.sha && sha && d.sha.startsWith(sha)) || d.commits.some((c) => c.sha.startsWith(sha)));
 
-  // recovery: from the moment the bad change went live to the end of the next deploy that is not itself a failure
-  const failureList = [...failures].sort((a, b) => a[0].start - b[0].start).map(([d, reason]) => {
-    const fix = ok.find((e) => e.start > d.start && !failures.has(e));
+  if (knownFailures) {
+    // Exact mode: the team's own incident list decides. Nothing is inferred from commit messages.
+    for (const k of knownFailures) {
+      const d = ok.find((x) => x.id === String(k.deploy)) || (k.sha && shippedBy(k.sha));
+      if (!d) { notes.push(`Known failure ${k.deploy ?? k.sha} matched no successful deploy in the window.`); continue; }
+      const fixedBy = k.fixed_by ? shippedBy(k.fixed_by) : null;
+      confirmed.set(d, { reason: k.reason ? `known failure: ${k.reason}` : 'listed in --failures', fixedBy });
+    }
+  } else {
+    // Confirmed: recorded rollbacks / remediation, a redeploy of an older commit, or a revert in the next deploy.
+    // Candidate: the next deploy ships a fix/hotfix commit. That fix may address an older defect, so it is
+    // reported for checking, not counted. (Measured on nodejs.org: 7 of 8 such fixes were for older defects.)
+    ok.forEach((d, i) => {
+      const next = ok[i + 1];
+      const soon = next && next.start - d.end <= window;
+      if (d.remediated) confirmed.set(d, { reason: next && next.rollback ? `rolled back by deploy ${next.id}` : 'marked rolled back / remediated in the deploy records', fixedBy: next });
+      else if (soon && next.commits.some((c) => isRevert(c.subject))) confirmed.set(d, { reason: `reverted by deploy ${next.id}: "${next.commits.find((c) => isRevert(c.subject)).subject}"`, fixedBy: next });
+      else if (soon && next.commits.some((c) => isRework(c.subject))) candidates.set(d, { reason: `next deploy ${next.id} (${((next.start - d.end) / HOUR).toFixed(1)}h later) ships "${next.commits.find((c) => isRework(c.subject)).subject}"`, fixedBy: next });
+    });
+  }
+
+  // recovery: from the moment the bad change went live to the end of the deploy that fixed it
+  // (the named fix, else the next deploy that is not itself a failure)
+  const toList = (m) => [...m].sort((a, b) => a[0].start - b[0].start).map(([d, { reason, fixedBy }]) => {
+    const fix = fixedBy || ok.find((e) => e.start > d.start && !m.has(e));
     return { id: d.id, at: new Date(d.end).toISOString(), reason, recovered_in_hours: fix ? round((fix.end - d.end) / HOUR, 2) : null };
   });
+  const failureList = toList(confirmed);
+  const candidateList = toList(candidates);
+  if (candidateList.length) notes.push(`${candidateList.length} deploys were followed by a fix commit. Each may be a change failure, or a fix for an older defect: check them. The change failure rate is shown as a range; pass --failures with your incident list for an exact number.`);
+  if (!knownFailures && !confirmed.size && !candidates.size && ok.length) notes.push('No rollbacks, reverts or fix commits were found. If your team does not use these words or records, the change failure rate is unknown, not zero: pass --failures.');
 
   const leads = ok.flatMap((d) => d.commits.filter((c) => c.at >= since).map((c) => Math.max(0, d.end - c.at) / HOUR));
   const unshipped = commits.filter((c) => c.at >= since && !shipped.has(c.sha));
@@ -193,7 +260,8 @@ export function compute({ deploys, commits, since, now = Date.now(), reworkWindo
   const metrics = {
     deployment_frequency_per_week: all.length ? round((ok.length / days) * 7, 2) : null,
     change_lead_time_hours: leadMedian === null ? null : round(leadMedian, 2),
-    change_failure_rate_pct: ok.length ? round((failures.size / ok.length) * 100, 1) : null,
+    change_failure_rate_pct: ok.length ? round((confirmed.size / ok.length) * 100, 1) : null,
+    change_failure_rate_upper_pct: ok.length && !knownFailures ? round(((confirmed.size + candidates.size) / ok.length) * 100, 1) : null,
     failed_deployment_recovery_hours: median(failureList.map((f) => f.recovered_in_hours).filter((x) => x !== null)),
     deployment_rework_rate_pct: ok.length ? round((ok.filter((d) => d.rework).length / ok.length) * 100, 1) : null,
   };
@@ -204,8 +272,10 @@ export function compute({ deploys, commits, since, now = Date.now(), reworkWindo
     deployments: all.length,
     successful_deployments: ok.length,
     metrics,
-    levels: rate(metrics),
+    levels: { ...rate(metrics), ...(metrics.change_failure_rate_upper_pct !== null && metrics.change_failure_rate_upper_pct !== metrics.change_failure_rate_pct ? { change_failure_rate_upper: rate({ ...metrics, change_failure_rate_pct: metrics.change_failure_rate_upper_pct }).change_failure_rate } : {}) },
     failures: failureList,
+    failure_candidates: candidateList,
+    failure_source: knownFailures ? 'known failures list' : 'rollbacks, reverts and fix commits',
     failed_runs: failedRuns,
     unshipped_commits: unshipped.map((c) => `${c.sha.slice(0, 7)} ${c.subject}`),
     notes,
@@ -230,7 +300,8 @@ export function rate(m) {
 
 export function belowTarget(levels, target) {
   const t = TIERS.indexOf(target);
-  return Object.entries(levels).filter(([, v]) => TIERS.indexOf(v) > t).map(([k]) => k);
+  // --check gates on measured values; the upper bound of an inferred range is advice, not a verdict
+  return Object.entries(levels).filter(([k, v]) => !k.endsWith('_upper') && TIERS.indexOf(v) > t).map(([k]) => k);
 }
 
 // ---------- output ----------
@@ -242,19 +313,26 @@ function print(r, o, source) {
   const rows = [
     ['Deployment frequency', show(m.deployment_frequency_per_week, ' / week'), tag('deployment_frequency')],
     ['Change lead time (median)', show(m.change_lead_time_hours, ' h'), tag('change_lead_time')],
-    ['Change failure rate', show(m.change_failure_rate_pct, ' %'), tag('change_failure_rate')],
-    ['Failed deployment recovery', show(m.failed_deployment_recovery_hours, ' h'), m.failed_deployment_recovery_hours === null ? '[no failures]' : tag('failed_deployment_recovery')],
+    lv.change_failure_rate_upper
+      ? ['Change failure rate', `${m.change_failure_rate_pct}–${m.change_failure_rate_upper_pct} %`, `[${lv.change_failure_rate}…${lv.change_failure_rate_upper}]`]
+      : ['Change failure rate', show(m.change_failure_rate_pct, ' %'), tag('change_failure_rate')],
+    ['Failed deployment recovery', show(m.failed_deployment_recovery_hours, ' h'), m.failed_deployment_recovery_hours === null ? '[no confirmed failures]' : tag('failed_deployment_recovery')],
     ['Deployment rework rate', show(m.deployment_rework_rate_pct, ' %'), '[not rated]'],
   ];
   console.log(`\nDORA metrics: last ${r.window_days} days, source: ${source}`);
   console.log(`Deployments: ${r.deployments} (${r.successful_deployments} succeeded)\n`);
   for (const [a, b, c] of rows) console.log(`  ${a.padEnd(29)}${b.padEnd(14)}${c}`);
+  console.log(`\n  Change failures from: ${r.failure_source}`);
   const below = belowTarget(lv, o.target);
   if (!r.deployments) { console.log('\nNo deploys found in this window. Check --source and its options (see --help).\n'); return; }
   console.log(`\nTarget: ${o.target}. ${below.length ? `Below target: ${below.join(', ')}` : 'All rated metrics meet it.'}`);
   if (r.failures.length) {
     console.log(`\nChange failures: went live, then needed recovery (${r.failures.length}):`);
     for (const f of r.failures) console.log(`  ${f.at.slice(0, 16).replace('T', ' ')}  deploy ${f.id}: ${f.reason}${f.recovered_in_hours === null ? ' (not yet recovered)' : `, recovered in ${f.recovered_in_hours}h`}`);
+  }
+  if (r.failure_candidates.length) {
+    console.log(`\nPossible change failures: check each one (${r.failure_candidates.length}):`);
+    for (const f of r.failure_candidates) console.log(`  ${f.at.slice(0, 16).replace('T', ' ')}  deploy ${f.id}: ${f.reason}`);
   }
   if (r.failed_runs.length) console.log(`\nFailed runs: never reached production, not counted as change failures (${r.failed_runs.length}):\n  ${r.failed_runs.map((f) => `${f.at.slice(0, 16).replace('T', ' ')}  run ${f.id}`).join('\n  ')}`);
   if (r.unshipped_commits.length) console.log(`\nCommitted but not deployed (${r.unshipped_commits.length}):\n  ${r.unshipped_commits.slice(0, 20).join('\n  ')}`);
@@ -266,14 +344,20 @@ async function main() {
   const o = parseArgs(process.argv.slice(2));
   if (o.help) { console.log(HELP); return; }
   if (!existsSync(`${o.repoDir}/.git`) && !has('git')) throw new Error('needs git');
-  const now = Date.now();
+  const now = o.until ? Date.parse(o.until) : Date.now();
+  if (Number.isNaN(now)) throw new Error('--until must be an ISO date, e.g. 2026-12-16T00:00:00Z');
   const since = now - o.days * DAY;
   const { source, deploys } = loadDeploys(o, since);
   const commits = loadCommits(o, since);
   const revList = (from, to) => {
     try { return sh('git', ['rev-list', from ? `${from}..${to}` : to, `--since=${new Date(since - 90 * DAY).toISOString()}`], o.repoDir).trim().split('\n').filter(Boolean); } catch { return []; }
   };
-  const r = compute({ deploys, commits, since, now, reworkWindowHours: o.reworkWindow, revList });
+  let knownFailures;
+  if (o.failures) {
+    // a plain string may be a deploy id or a commit SHA (numeric ids look like hex): try the id first, then the SHA
+    knownFailures = JSON.parse(readFileSync(o.failures, 'utf8')).map((k) => (typeof k === 'string' || typeof k === 'number' ? { deploy: String(k), sha: String(k) } : k));
+  }
+  const r = compute({ deploys, commits, since, now, reworkWindowHours: o.reworkWindow, revList, knownFailures });
   r.target = o.target;
   r.below_target = belowTarget(r.levels, o.target);
   if (o.json) console.log(JSON.stringify({ source, ...r }, null, 2));

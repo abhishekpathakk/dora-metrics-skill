@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { compute, rate, belowTarget, parseArgs } from '../skills/dora-metrics/scripts/dora.mjs';
+import { compute, rate, belowTarget, parseArgs, deploymentsToRecords } from '../skills/dora-metrics/scripts/dora.mjs';
 
 const H = 36e5;
 const T0 = Date.parse('2026-01-01T00:00:00Z');
@@ -23,19 +23,46 @@ const deploys = [
 ];
 const revList = (from, to) => ['a1', 'a2', 'a3'].slice(from ? ['a1', 'a2', 'a3'].indexOf(from) + 1 : 0, ['a1', 'a2', 'a3'].indexOf(to) + 1).reverse();
 
-test('a failed run is not a change failure; a live deploy that needed a fix is', () => {
+test('a failed run is not a change failure; a fix in the next deploy is a candidate, not a confirmed failure', () => {
   const r = compute({ deploys: structuredClone(deploys), commits, since, now, revList });
   assert.equal(r.deployments, 5);
   assert.equal(r.successful_deployments, 4);
   assert.equal(r.metrics.deployment_frequency_per_week, 2);
   // run 4 failed in the pipeline: reported, not counted
   assert.deepEqual(r.failed_runs.map((f) => f.id), ['4']);
-  // deploy 2 went live and was fixed by deploy 3 (2.5h after it went live -> recovered when 3 ended)
-  assert.equal(r.failures.length, 1);
-  assert.match(r.failures[0].reason, /fixed by deploy 3/);
-  assert.equal(r.failures[0].recovered_in_hours, 3);
-  assert.equal(r.metrics.change_failure_rate_pct, 25);
+  // deploy 2 was followed by "fix: search crash": possible failure, shown as a range
+  assert.equal(r.failures.length, 0);
+  assert.deepEqual(r.failure_candidates.map((f) => f.id), ['2']);
+  assert.equal(r.metrics.change_failure_rate_pct, 0);
+  assert.equal(r.metrics.change_failure_rate_upper_pct, 25);
+  assert.equal(r.levels.change_failure_rate_upper, 'medium'); // 25% > 20%
+  assert.equal(r.metrics.failed_deployment_recovery_hours, null);
   assert.equal(r.metrics.deployment_rework_rate_pct, 25);
+});
+
+test('a revert in the next deploy confirms a change failure', () => {
+  const c = [{ sha: 'r1', at: at(1), subject: 'feat: new header' }, { sha: 'r2', at: at(3), subject: 'Revert "feat: new header"' }];
+  const d = [
+    { id: 'a', status: 'success', start: at(1.5), end: at(2), sha: 'r1' },
+    { id: 'b', status: 'success', start: at(3.5), end: at(4), sha: 'r2' },
+  ];
+  const rl = (from, to) => (from ? ['r2'] : ['r1']);
+  const r = compute({ deploys: d, commits: c, since, now, revList: rl });
+  assert.equal(r.failures.length, 1);
+  assert.match(r.failures[0].reason, /reverted by deploy b/);
+  assert.equal(r.failures[0].recovered_in_hours, 2);
+  assert.equal(r.metrics.change_failure_rate_pct, 50);
+  assert.equal(r.metrics.change_failure_rate_upper_pct, 50);
+});
+
+test('known failures (exact mode) replace inference and use the named fix for recovery', () => {
+  const r = compute({ deploys: structuredClone(deploys), commits, since, now, revList, knownFailures: [{ sha: 'a1', fixed_by: 'a3', reason: 'login broke' }] });
+  assert.deepEqual(r.failures.map((f) => f.id), ['1']);
+  assert.equal(r.failure_candidates.length, 0);
+  assert.equal(r.failures[0].recovered_in_hours, 32); // deploy 1 live at 2.5h, fixed when deploy 3 ended at 34.5h
+  assert.equal(r.metrics.change_failure_rate_pct, 25);
+  assert.equal(r.metrics.change_failure_rate_upper_pct, null);
+  assert.equal(r.failure_source, 'known failures list');
 });
 
 test('records marked rolled back count as change failures', () => {
@@ -84,4 +111,26 @@ test('belowTarget lists metrics under the target', () => {
 test('parseArgs validates the target', () => {
   assert.equal(parseArgs(['--days', '7']).days, 7);
   assert.throws(() => parseArgs(['--target', 'great']));
+});
+
+test('github deployments: latest terminal status wins, inactive is not a rollback, redeploying an old sha is', () => {
+  const st = (state, h) => ({ state, created_at: new Date(at(h)).toISOString() });
+  const iso = (h) => new Date(at(h)).toISOString();
+  const recs = deploymentsToRecords([
+    { id: 1, sha: 's1', created_at: iso(1), statuses: [st('in_progress', 1), st('success', 1.2), st('inactive', 5)] },
+    { id: 2, sha: 's2', created_at: iso(5), statuses: [st('failure', 5.1)] },
+    { id: 3, sha: 's3', created_at: iso(6), statuses: [st('success', 6.2)] },
+    { id: 4, sha: 's1', created_at: iso(7), statuses: [st('success', 7.1)] },
+    { id: 5, sha: 's4', created_at: iso(8), statuses: [st('pending', 8)] },
+  ]);
+  assert.deepEqual(recs.map((r) => [r.id, r.status]), [['1', 'success'], ['2', 'failure'], ['3', 'success'], ['4', 'success']]);
+  assert.equal(recs[0].remediated, undefined); // inactive alone is normal supersession
+  assert.equal(recs[2].remediated, true);      // s3 was replaced by a redeploy of s1
+  assert.equal(recs[3].rollback, true);
+  const r = compute({ deploys: recs, commits: [], since, now });
+  assert.equal(r.failed_runs.length, 1);
+  assert.equal(r.failures.length, 1);
+  assert.match(r.failures[0].reason, /rolled back by deploy 4/);
+  assert.equal(r.failure_candidates.length, 0);
+  assert.equal(r.metrics.deployment_rework_rate_pct, 33.3);
 });
