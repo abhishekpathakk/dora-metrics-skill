@@ -45,9 +45,9 @@ Judgement calls: "change failure" here means a deploy that put a user-facing def
 | Deployment frequency | 7.93 / week | 7.93 ✅ | 7.93 ✅ | 7.93 ✅ |
 | Change lead time | 0.13 h | 0.13 ✅ | 0.13 ✅ | 0.13 ✅ |
 | Failed runs | 8 | 8 ✅ | 8 ✅ | 8 ✅ |
-| Change failure rate | 2.9% | 23.5% ❌ | 0–23.5% (range contains the truth) | 2.9% ✅ |
+| Change failure rate | 2.9% | 23.5% ❌ | 0–29.4% (range contains the truth) | 2.9% ✅ |
 | Recovery time | 112.05 h | 1.01 h ❌ | n/a (no confirmed failures) | 112.05 h ✅ |
-| Change failures found | 1 | 8 flagged: 7 false, 1 missed | 0 confirmed, 8 to check | 1 ✅ |
+| Change failures found | 1 | 8 flagged: 7 false, 1 missed | 0 confirmed, 10 to check, including the fix for the real regression (its PR names the cause) | 1 ✅ |
 | Deployment rework rate | not ground-truthed | 32.4% | 32.4% | 32.4% |
 
 Outputs: [`output/`](output/).
@@ -56,7 +56,7 @@ Outputs: [`output/`](output/).
 
 1. **Frequency, lead time and failed runs are reliable** from deploy records plus git history.
 2. **Treating every `fix` commit as a failure of the deploy before it is wrong on this repo.** 7 of 8 flagged deploys were false: the fixes addressed older defects. The one real regression was missed, because its fix landed 4.67 days later. Recovery time was off by two orders of magnitude.
-3. **What changed in v2:** fix commits are now *candidates to check*, not failures. Only rollbacks, reverts and recorded remediation count automatically. The change failure rate is shown as a range until the team supplies its incident list with `--failures`.
+3. **What changed in v2:** fix commits are now *candidates to check*, not failures, and with no time limit, so a regression fixed days later still surfaces (here #9342, 2.2 days after the deploy before it). Only rollbacks, reverts and recorded remediation count automatically. The change failure rate is shown as a range until the team supplies its incident list with `--failures`; the skill tells the agent to read each candidate's pull request to build that list.
 4. **Rework rate** still counts every deploy that ships a `fix` commit. On this repo that over-counts as well (it includes lint and accessibility fixes). It is reported, not rated, and was not ground-truthed here.
 
 ## Reproduce

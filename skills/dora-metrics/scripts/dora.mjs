@@ -30,7 +30,7 @@ Deploy sources (pick one with --source, or let it auto-detect):
 Options:
   --days N             window to measure (default 30)
   --until ISO          end of the window (default now); fixes the window for reproducible runs
-  --rework-window H    hours after a deploy in which a revert confirms it failed, or a fix flags it for checking (default 24)
+  --rework-window H    a revert that doesn't name its commit confirms the deploy before it only within this many hours (default 24)
   --failures FILE      your known change failures (exact mode, nothing inferred from commit messages):
                        [{ "sha": "<commit that broke prod>", "fixed_by": "<fix commit>", "reason": "..." }]
                        or { "deploy": "<deploy id>" }, or plain ids / SHAs
@@ -177,6 +177,10 @@ export function loadCommits(o, since) {
 // ---------- the maths (pure, tested) ----------
 const isRework = (s) => /^(fix|hotfix|revert)\b|^Revert "/i.test(s);
 const isRevert = (s) => /^revert\b|^Revert "/i.test(s);
+// Conventional-commit scopes that change the pipeline, tests or docs, not what runs in production:
+// "revert(ci): ..." or "fix(test): ..." is not evidence that a deploy broke production.
+const nonProd = (s) => /^(fix|hotfix|revert)\((ci|cd|build|test|tests|e2e|docs|lint|deps-dev)\)!?:/i.test(s);
+const fmtGap = (ms) => (ms < 2 * DAY ? `${(ms / HOUR).toFixed(1)}h` : `${(ms / DAY).toFixed(1)} days`);
 const median = (xs) => {
   if (!xs.length) return null;
   const s = [...xs].sort((a, b) => a - b);
@@ -227,15 +231,27 @@ export function compute({ deploys, commits, since, now = Date.now(), reworkWindo
       confirmed.set(d, { reason: k.reason ? `known failure: ${k.reason}` : 'listed in --failures', fixedBy });
     }
   } else {
-    // Confirmed: recorded rollbacks / remediation, a redeploy of an older commit, or a revert in the next deploy.
-    // Candidate: the next deploy ships a fix/hotfix commit. That fix may address an older defect, so it is
-    // reported for checking, not counted. (Measured on nodejs.org: 7 of 8 such fixes were for older defects.)
+    // Confirmed: recorded rollbacks / remediation, a redeploy of an older commit, or a revert.
+    //   A git-style revert ('Revert "<subject>"') names the commit it undoes: the deploy that shipped
+    //   that commit is the failure, however long ago. Other reverts confirm the deploy right before
+    //   them, if it was within the rework window.
+    // Candidate: the next deploy ships a fix/hotfix commit, at any distance. The fix may address an
+    //   older defect, so it is reported for checking, not counted. (Measured on nodejs.org: 7 of 8
+    //   such fixes were for older defects, and the real regression was fixed 4.7 days later.)
+    ok.forEach((d, i) => { if (d.remediated) confirmed.set(d, { reason: ok[i + 1] && ok[i + 1].rollback ? `rolled back by deploy ${ok[i + 1].id}` : 'marked rolled back / remediated in the deploy records', fixedBy: ok[i + 1] }); });
+    ok.forEach((e, i) => {
+      for (const c of e.commits.filter((x) => isRevert(x.subject) && !nonProd(x.subject))) {
+        const quoted = c.subject.match(/^Revert "(.+)"/);
+        const original = quoted && commits.find((x) => x.subject === quoted[1] && x.at <= c.at);
+        const bad = original ? ok.find((d) => d.commits.some((x) => x.sha === original.sha)) : (ok[i - 1] && e.start - ok[i - 1].end <= window ? ok[i - 1] : null);
+        if (bad && bad !== e && !confirmed.has(bad)) confirmed.set(bad, { reason: `reverted by deploy ${e.id}: "${c.subject}"`, fixedBy: e });
+      }
+    });
     ok.forEach((d, i) => {
       const next = ok[i + 1];
-      const soon = next && next.start - d.end <= window;
-      if (d.remediated) confirmed.set(d, { reason: next && next.rollback ? `rolled back by deploy ${next.id}` : 'marked rolled back / remediated in the deploy records', fixedBy: next });
-      else if (soon && next.commits.some((c) => isRevert(c.subject))) confirmed.set(d, { reason: `reverted by deploy ${next.id}: "${next.commits.find((c) => isRevert(c.subject)).subject}"`, fixedBy: next });
-      else if (soon && next.commits.some((c) => isRework(c.subject))) candidates.set(d, { reason: `next deploy ${next.id} (${((next.start - d.end) / HOUR).toFixed(1)}h later) ships "${next.commits.find((c) => isRework(c.subject)).subject}"`, fixedBy: next });
+      if (confirmed.has(d) || !next) return;
+      const fix = next.commits.find((c) => isRework(c.subject) && !isRevert(c.subject) && !nonProd(c.subject));
+      if (fix) candidates.set(d, { reason: `next deploy ${next.id} (${fmtGap(next.start - d.end)} later) ships "${fix.subject}"`, fixedBy: next });
     });
   }
 

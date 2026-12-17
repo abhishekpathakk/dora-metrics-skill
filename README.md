@@ -14,16 +14,13 @@ Deployments: 33 (33 succeeded)
 
   Deployment frequency         7.7 / week    [elite]
   Change lead time (median)    0 h           [elite]
-  Change failure rate          3–18.2 %      [elite…high]
-  Failed deployment recovery   4.33 h        [high]
+  Change failure rate          0–21.2 %      [elite…medium]
+  Failed deployment recovery   n/a           [no confirmed failures]
   Deployment rework rate       21.2 %        [not rated]
 
   Change failures from: rollbacks, reverts and fix commits
 
-Change failures: went live, then needed recovery (1):
-  2026-12-13 13:46  deploy 32: reverted by deploy 33: "revert(ci): restore original GKE workflow triggers", recovered in 4.33h
-
-Possible change failures: check each one (5):
+Possible change failures: check each one (7):
   2026-12-08 11:51  deploy 6: next deploy 7 (1.5h later) ships "fix(mobile): fix hero grid overflow on mobile and add converged pipeline output block"
   2026-12-08 13:20  deploy 7: next deploy 8 (0.1h later) ships "fix(mobile): center pipeline stage pills independently of Framer Motion transform"
   ...
@@ -84,7 +81,7 @@ node skills/dora-metrics/scripts/dora.mjs ... --until 2026-12-17T00:00:00Z  # fi
 1. **Load deploys** from the chosen source and keep `success`/`failure` runs inside the window.
 2. **Attribute commits to deploys.** With a SHA on the deploy, `git rev-list prev..sha` gives the exact set. Without one, each commit goes to the first deploy that ended after it (15 min slack for commit-after-deploy habits). The report says which path was used.
 3. **Lead time** = deploy end minus commit author time, per commit; the median is reported (means get wrecked by one stale branch).
-4. **Failed build vs failed change.** A run whose build, test or deploy job failed never changed production, so it is listed as a *failed run* and kept out of the change failure rate. A *change failure* is a deploy that went live and then needed recovery. It is **confirmed** by a recorded rollback or remediation, a redeploy of an older commit (GitHub Deployments), a revert in the next deploy within `--rework-window` hours, or your `--failures` list. A `fix`/`hotfix` commit in the next deploy only makes it a **candidate**: the fix may be for an older defect.
+4. **Failed build vs failed change.** A run whose build, test or deploy job failed never changed production, so it is listed as a *failed run* and kept out of the change failure rate. A *change failure* is a deploy that went live and then needed recovery. It is **confirmed** by a recorded rollback or remediation, a redeploy of an older commit (GitHub Deployments), a revert, or your `--failures` list. A git-style `Revert "<subject>"` names the commit it undoes, so the deploy that shipped that commit is the failure, however long ago; a revert without a quoted subject confirms the deploy right before it, within `--rework-window` hours. A `fix`/`hotfix` commit in the next deploy, at any distance, only makes it a **candidate**: the fix may be for an older defect. Fixes and reverts scoped `ci`, `build`, `test`, `docs` or `lint` (for example `revert(ci): ...`) are ignored: they change the pipeline, not production.
 5. **Recovery** = when the bad change went live (end of its deploy) to the end of the deploy that fixed it: the `fixed_by` commit from `--failures`, else the next deploy that isn't itself a failure.
 6. **Rate** each metric against the DORA 2024 levels and compare with `--target`.
 

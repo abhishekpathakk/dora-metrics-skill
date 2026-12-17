@@ -134,3 +134,54 @@ test('github deployments: latest terminal status wins, inactive is not a rollbac
   assert.equal(r.failure_candidates.length, 0);
   assert.equal(r.metrics.deployment_rework_rate_pct, 33.3);
 });
+
+test('a quoted revert days later confirms the deploy that shipped the reverted commit, not the one before it', () => {
+  const c = [
+    { sha: 'q1', at: at(1), subject: 'feat: new checkout' },
+    { sha: 'q2', at: at(30), subject: 'docs: typo' },
+    { sha: 'q3', at: at(100), subject: 'Revert "feat: new checkout"' },
+  ];
+  const d = [
+    { id: 'a', status: 'success', start: at(2), end: at(2.5), sha: 'q1' },
+    { id: 'b', status: 'success', start: at(31), end: at(31.5), sha: 'q2' },
+    { id: 'c', status: 'success', start: at(101), end: at(101.5), sha: 'q3' },
+  ];
+  const order = ['q1', 'q2', 'q3'];
+  const rl = (from, to) => order.slice(from ? order.indexOf(from) + 1 : 0, order.indexOf(to) + 1);
+  const r = compute({ deploys: d, commits: c, since, now, revList: rl });
+  assert.deepEqual(r.failures.map((f) => f.id), ['a']);
+  assert.equal(r.failures[0].recovered_in_hours, 99); // live at 2.5h, revert live at 101.5h
+  assert.equal(r.failure_candidates.length, 0);
+});
+
+test('a fix a week later still makes the deploy before it a candidate, with the gap shown', () => {
+  const c = [{ sha: 'w1', at: at(1), subject: 'feat: export' }, { sha: 'w2', at: at(170), subject: 'fix: export encoding' }];
+  const d = [
+    { id: 'a', status: 'success', start: at(2), end: at(2.5), sha: 'w1' },
+    { id: 'b', status: 'success', start: at(171), end: at(171.5), sha: 'w2' },
+  ];
+  const rl = (from) => (from ? ['w2'] : ['w1']);
+  const r = compute({ deploys: d, commits: c, since, now, revList: rl });
+  assert.equal(r.failures.length, 0);
+  assert.deepEqual(r.failure_candidates.map((f) => f.id), ['a']);
+  assert.match(r.failure_candidates[0].reason, /7\.0 days later/);
+  assert.equal(r.metrics.change_failure_rate_upper_pct, 50);
+});
+
+test('fixes and reverts scoped to ci, test or docs are not production failures', () => {
+  const c = [
+    { sha: 'n1', at: at(1), subject: 'feat: pricing page' },
+    { sha: 'n2', at: at(3), subject: 'revert(ci): restore original workflow triggers' },
+    { sha: 'n3', at: at(5), subject: 'fix(test): flaky e2e selector' },
+  ];
+  const d = [
+    { id: 'a', status: 'success', start: at(1.5), end: at(2), sha: 'n1' },
+    { id: 'b', status: 'success', start: at(3.5), end: at(4), sha: 'n2' },
+    { id: 'c', status: 'success', start: at(5.5), end: at(6), sha: 'n3' },
+  ];
+  const order = ['n1', 'n2', 'n3'];
+  const rl = (from, to) => order.slice(from ? order.indexOf(from) + 1 : 0, order.indexOf(to) + 1);
+  const r = compute({ deploys: d, commits: c, since, now, revList: rl });
+  assert.equal(r.failures.length, 0);
+  assert.equal(r.failure_candidates.length, 0);
+});
