@@ -2,6 +2,8 @@
 
 Ask your coding agent **"how are we doing on DORA?"** and get your five DORA metrics from real data, rated against the DORA 2024 benchmarks, with every failed deployment explained and a CI gate if you want one.
 
+Listed in [Agentic Awesome Skills](https://github.com/sickn33/agentic-awesome-skills/tree/main/skills/dora-metrics) after maintainer review.
+
 Works with Claude Code and any agent that reads `SKILL.md` skills. The script is plain Node (18+), with zero dependencies, so it also runs on its own.
 
 Real output, run against the deploys of [devopswithai.in](https://devopswithai.in) (AWS Amplify). It's a one-person site, so the levels are illustrative; the failure breakdown is the point:
